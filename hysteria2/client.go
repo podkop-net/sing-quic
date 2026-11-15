@@ -78,10 +78,11 @@ type Client struct {
 	realmOptions       *realm.Options
 	controlClient      *realm.ControlClient
 
-	connAccess sync.Mutex
-	conn       *clientQUICConnection
-	closeIdle  atomic.Bool
-	pending    *clientOffer
+	connAccess  sync.Mutex
+	conn        *clientQUICConnection
+	connections atomic.Uint64
+	closeIdle   atomic.Bool
+	pending     *clientOffer
 }
 
 func NewClient(options ClientOptions) (*Client, error) {
@@ -607,6 +608,7 @@ func (c *Client) authenticateAndWrap(ctx context.Context, rawConn io.Closer, cre
 		))
 	}
 	conn := &clientQUICConnection{
+		id:          c.connections.Add(1),
 		quicConn:    quicConn,
 		rawConn:     rawConn,
 		connDone:    make(chan struct{}),
@@ -622,6 +624,19 @@ func (c *Client) authenticateAndWrap(ctx context.Context, rawConn io.Closer, cre
 		conn.closeWithError(context.Cause(quicConn.Context()))
 	}()
 	return conn, nil
+}
+
+// ConnectionStats returns the statistics of the client's current QUIC connection and a number
+// that tells it from the connections before and after it (podkop-net): the counts of two
+// connections cannot be compared. False when the client has no active connection.
+func (c *Client) ConnectionStats() (quic.ConnectionStats, uint64, bool) {
+	c.connAccess.Lock()
+	conn := c.conn
+	c.connAccess.Unlock()
+	if conn == nil || !conn.active() {
+		return quic.ConnectionStats{}, 0, false
+	}
+	return conn.quicConn.ConnectionStats(), conn.id, true
 }
 
 func (c *Client) DialConn(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
@@ -724,6 +739,7 @@ type clientOffer struct {
 }
 
 type clientQUICConnection struct {
+	id           uint64
 	quicConn     *quic.Conn
 	rawConn      io.Closer
 	connDone     chan struct{}

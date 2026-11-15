@@ -47,10 +47,11 @@ type Client struct {
 	zeroRTTHandshake  bool
 	heartbeat         time.Duration
 
-	connAccess sync.Mutex
-	conn       *clientQUICConnection
-	closeIdle  atomic.Bool
-	pending    *clientOffer
+	connAccess  sync.Mutex
+	conn        *clientQUICConnection
+	connections atomic.Uint64
+	closeIdle   atomic.Bool
+	pending     *clientOffer
 }
 
 func NewClient(options ClientOptions) (*Client, error) {
@@ -189,6 +190,7 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
 	}
 	setCongestion(c.ctx, quicConn, c.congestionControl)
 	conn := &clientQUICConnection{
+		id:         c.connections.Add(1),
 		quicConn:   quicConn,
 		rawConn:    udpConn,
 		connDone:   make(chan struct{}),
@@ -242,6 +244,19 @@ func (c *Client) loopHeartbeats(conn *clientQUICConnection) {
 			}
 		}
 	}
+}
+
+// ConnectionStats returns the statistics of the client's current QUIC connection and a number
+// that tells it from the connections before and after it (podkop-net): the counts of two
+// connections cannot be compared. False when the client has no active connection.
+func (c *Client) ConnectionStats() (quic.ConnectionStats, uint64, bool) {
+	c.connAccess.Lock()
+	conn := c.conn
+	c.connAccess.Unlock()
+	if conn == nil || !conn.active() {
+		return quic.ConnectionStats{}, 0, false
+	}
+	return conn.quicConn.ConnectionStats(), conn.id, true
 }
 
 func (c *Client) DialConn(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
@@ -338,6 +353,7 @@ type clientOffer struct {
 }
 
 type clientQUICConnection struct {
+	id           uint64
 	quicConn     *quic.Conn
 	rawConn      io.Closer
 	connDone     chan struct{}
